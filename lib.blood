@@ -1,0 +1,9 @@
+namespace template
+
+pub fn greet() -> str {
+    "hello from template\n"
+}
+
+test "greets" {
+    assert greet() == "hello from template\n"
+}

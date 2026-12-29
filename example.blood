@@ -1,0 +1,10 @@
+namespace template
+
+/// The message the README builds: a greeting, a list of rows and a footer,
+/// filled from JSON that arrived from somewhere else.
+pub fn welcome() -> str {
+    let source = "Hello {{name}},\n\n{{#orders}}- {{item}} x{{qty}}\n{{/orders}}\nTotal: {{total}}\n"
+    let data = Data.from_json_text("{\"name\":\"Sara\",\"orders\":[{\"item\":\"tea\",\"qty\":2},{\"item\":\"coffee\",\"qty\":1}],\"total\":\"120 EGP\"}")
+    let t = Template.parse(source) ?? Template.empty()
+    t.render(data)
+}

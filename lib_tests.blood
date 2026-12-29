@@ -1,0 +1,204 @@
+namespace template
+
+fn text(s: str) -> Data {
+    Data.of_text(s)
+}
+
+fn object_of(pairs: Vec<(str, Data)>) -> Data {
+    let entries = Map.new<str, Data>()
+    for p in pairs {
+        entries.insert(p.0.clone(), p.1.clone())
+    }
+    Data.map_of(move entries)
+}
+
+fn list_of(items: Vec<Data>) -> Data {
+    let out = Vec.new<Data>()
+    for d in items {
+        out.push(d.clone())
+    }
+    Data.list_of(move out)
+}
+
+fn faults_of(source: str) -> Faults {
+    let outcome: Result<Template, Faults> = try Template.parse(source)
+    if outcome is .Err(found) {
+        return found.clone()
+    }
+    Faults { list: Vec.new<Fault>() }
+}
+
+fn strict_faults(t: Template, d: Data) -> Faults {
+    let outcome: Result<str, Faults> = try t.render_strict(d)
+    if outcome is .Err(found) {
+        return found.clone()
+    }
+    Faults { list: Vec.new<Fault>() }
+}
+
+test "plain text comes through untouched" {
+    let t = Template.parse("Hello, world.\n") ?? Template.empty()
+    assert t.render(Data.missing()) == "Hello, world.\n"
+}
+
+test "a name is replaced by its value" {
+    let t = Template.parse("Hello, {{name}}!") ?? Template.empty()
+    let d = object_of([("name", text("Sara"))])
+    assert t.render(d) == "Hello, Sara!"
+}
+
+test "a dotted path walks down" {
+    let t = Template.parse("{{user.address.city}}") ?? Template.empty()
+    let d = object_of([
+        ("user", object_of([("address", object_of([("city", text("Cairo"))]))])),
+    ])
+    assert t.render(d) == "Cairo"
+}
+
+test "a name the data does not have renders as nothing" {
+    let t = Template.parse("[{{missing}}]") ?? Template.empty()
+    assert t.render(Data.missing()) == "[]"
+}
+
+test "values are escaped by default" {
+    let t = Template.parse("{{x}}") ?? Template.empty()
+    let d = object_of([("x", text("<b>a & b</b> \"q\" 'z'"))])
+    assert t.render(d) == "&lt;b&gt;a &amp; b&lt;/b&gt; &quot;q&quot; &#39;z&#39;"
+}
+
+test "raw tags leave the value alone" {
+    let triple = Template.parse("{{{x}}}") ?? Template.empty()
+    let amp = Template.parse("{{&x}}") ?? Template.empty()
+    let d = object_of([("x", text("<b>hi</b>"))])
+    assert triple.render(d) == "<b>hi</b>"
+    assert amp.render(d) == "<b>hi</b>"
+}
+
+test "arabic text and arabic names work" {
+    let t = Template.parse("مرحبا {{الاسم}}، عندك {{عدد}} رسائل") ?? Template.empty()
+    let d = object_of([("الاسم", text("سارة")), ("عدد", text("3"))])
+    assert t.render(d) == "مرحبا سارة، عندك 3 رسائل"
+}
+
+test "escaping keeps arabic readable" {
+    assert escape("سارة & علي") == "سارة &amp; علي"
+}
+
+test "a list section repeats its body" {
+    let t = Template.parse("{{#items}}- {{name}}\n{{/items}}") ?? Template.empty()
+    let d = object_of([
+        ("items", list_of([
+            object_of([("name", text("one"))]),
+            object_of([("name", text("two"))]),
+        ])),
+    ])
+    assert t.render(d) == "- one\n- two\n"
+}
+
+test "a list of plain values prints itself" {
+    let t = Template.parse("{{#names}}{{.}}, {{/names}}") ?? Template.empty()
+    let d = object_of([("names", list_of([text("Sara"), text("Ali")]))])
+    assert t.render(d) == "Sara, Ali, "
+}
+
+test "a map section hands its own fields down" {
+    let t = Template.parse("{{#user}}{{name}} in {{city}}{{/user}}") ?? Template.empty()
+    let d = object_of([("user", object_of([("name", text("Sara")), ("city", text("Cairo"))]))])
+    assert t.render(d) == "Sara in Cairo"
+}
+
+test "an empty list renders nothing, and its inverted section renders" {
+    let t = Template.parse("{{#items}}x{{/items}}{{^items}}nothing{{/items}}") ?? Template.empty()
+    let empty = object_of([("items", list_of([]))])
+    assert t.render(empty) == "nothing"
+    let full = object_of([("items", list_of([text("a")]))])
+    assert t.render(full) == "x"
+}
+
+test "an empty text and a false flag are both false" {
+    let t = Template.parse("{{#a}}A{{/a}}{{#b}}B{{/b}}{{#c}}C{{/c}}") ?? Template.empty()
+    let d = object_of([("a", text("")), ("b", Data.of_bool(false)), ("c", text("x"))])
+    assert t.render(d) == "C"
+}
+
+test "sections nest" {
+    let t = Template.parse("{{#outer}}{{#inner}}[{{v}}]{{/inner}}{{/outer}}") ?? Template.empty()
+    let d = object_of([
+        ("outer", object_of([
+            ("inner", list_of([object_of([("v", text("1"))]), object_of([("v", text("2"))])])),
+        ])),
+    ])
+    assert t.render(d) == "[1][2]"
+}
+
+test "comments are dropped" {
+    let t = Template.parse("a{{! this is a note }}b") ?? Template.empty()
+    assert t.render(Data.missing()) == "ab"
+}
+
+test "an unclosed section names the line and column" {
+    let found = faults_of("one\n{{#items}}\ntwo")
+    assert found.len() == 1
+    assert found.list[0].rule == "unclosed_section"
+    assert found.list[0].line == 2
+    assert found.list[0].column == 1
+    assert Fault.describe(found.list[0].clone()) == "line 2, column 1: the section items is never closed"
+}
+
+test "a closing tag with no opener is reported where it is" {
+    let found = faults_of("a\nb {{/x}}")
+    assert found.len() == 1
+    assert found.list[0].rule == "mismatched_close"
+    assert found.list[0].line == 2
+    assert found.list[0].column == 3
+}
+
+test "a tag that is never closed is reported" {
+    let found = faults_of("ok\n{{name")
+    assert found.len() == 1
+    assert found.list[0].rule == "unclosed_tag"
+    assert found.list[0].line == 2
+}
+
+test "an empty tag is reported" {
+    let found = faults_of("{{ }}")
+    assert found.len() == 1
+    assert found.list[0].rule == "empty_tag"
+}
+
+test "a good template reports no faults" {
+    assert faults_of("{{#a}}{{b}}{{/a}}").is_empty()
+}
+
+test "strict rendering reports a name the data lacks, with its line" {
+    let t = Template.parse("first line\nsecond {{user.name}}\n") ?? Template.empty()
+    let found = strict_faults(t, object_of([]))
+    assert found.len() == 1
+    assert found.list[0].rule == "missing"
+    assert found.list[0].line == 2
+    assert found.list[0].column == 8
+    assert Fault.describe(found.list[0].clone()) == "line 2, column 8: the template asks for user.name and the data does not have it"
+}
+
+test "strict rendering still renders when everything is there" {
+    let t = Template.parse("{{a}}") ?? Template.empty()
+    let outcome: Result<str, Faults> = try t.render_strict(object_of([("a", text("ok"))]))
+    if outcome is .Ok(rendered) {
+        assert rendered == "ok"
+        return
+    }
+    assert false
+}
+
+test "data comes from json" {
+    let d = Data.from_json_text("{\"name\":\"Sara\",\"items\":[{\"n\":1},{\"n\":2}]}")
+    let t = Template.parse("{{name}}:{{#items}}{{n}},{{/items}}") ?? Template.empty()
+    assert t.render(d) == "Sara:1,2,"
+    assert Data.from_json_text("{bad").is_truthy() == false
+}
+
+test "length counts characters, not bytes" {
+    assert char_count("سارة") == 4
+    assert char_count("sara") == 4
+    assert Data.len(text("سارة علي")) == 8
+}

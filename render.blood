@@ -1,0 +1,124 @@
+namespace template
+
+/// Render with a value. A name the value does not have renders as nothing.
+pub fn Template.render(t: Template, data: Data) -> str {
+    let out = ""
+    render_nodes(t.nodes, data, mut out)
+    out
+}
+
+/// Render, and report every name the value did not have.
+pub fn Template.render_strict(t: Template, data: Data) -> str fails { Faults } {
+    let faults = Vec.new<Fault>()
+    let out = ""
+    render_nodes_strict(t.nodes, data, mut out, mut faults)
+    if !faults.is_empty() {
+        fail Faults { list: faults.clone() }
+    }
+    out
+}
+
+fn render_nodes(nodes: Vec<Node>, data: Data, mut out: str) {
+    for node in nodes {
+        match node {
+            Node.Literal { text, .. } => out.push(text),
+            Node.Variable { path, raw, .. } => {
+                let value = Data.as_text(Data.at_path(data, path))
+                if raw {
+                    out.push(value)
+                } else {
+                    out.push(escape(value))
+                }
+            },
+            Node.Section { path, body, inverted, .. } => {
+                let value = Data.at_path(data, path)
+                if inverted {
+                    if !Data.is_truthy(value) {
+                        render_nodes(body, data, mut out)
+                    }
+                } else if value is .List { items } {
+                    for item in items {
+                        render_nodes(body, item, mut out)
+                    }
+                } else if Data.is_truthy(value) {
+                    render_nodes(body, value, mut out)
+                }
+            },
+        }
+    }
+}
+
+fn render_nodes_strict(nodes: Vec<Node>, data: Data, mut out: str, mut faults: Vec<Fault>) {
+    for node in nodes {
+        match node {
+            Node.Literal { text, .. } => out.push(text),
+            Node.Variable { path, raw, line, column } => {
+                let value = Data.at_path(data, path)
+                if value is .Missing {
+                    faults.push(Fault.at(line, column, "missing", "the template asks for ${path} and the data does not have it"))
+                    continue
+                }
+                let text = Data.as_text(value)
+                if raw {
+                    out.push(text)
+                } else {
+                    out.push(escape(text))
+                }
+            },
+            Node.Section { path, body, inverted, line, column } => {
+                let value = Data.at_path(data, path)
+                if value is .Missing {
+                    faults.push(Fault.at(line, column, "missing", "the template asks for ${path} and the data does not have it"))
+                    continue
+                }
+                if inverted {
+                    if !Data.is_truthy(value) {
+                        render_nodes_strict(body, data, mut out, mut faults)
+                    }
+                } else if value is .List { items } {
+                    for item in items {
+                        render_nodes_strict(body, item, mut out, mut faults)
+                    }
+                } else if Data.is_truthy(value) {
+                    render_nodes_strict(body, value, mut out, mut faults)
+                }
+            },
+        }
+    }
+}
+
+/// Escape the five characters that break HTML.
+pub fn escape(text: str) -> str {
+    let b = std.text.Builder.new()
+    let i: u64 = 0
+    let run: u64 = 0
+    let len = text.len()
+    while i < len {
+        let ch = text.byte(i)
+        let entity = if ch == 38 {
+            "&amp;"
+        } else if ch == 60 {
+            "&lt;"
+        } else if ch == 62 {
+            "&gt;"
+        } else if ch == 34 {
+            "&quot;"
+        } else if ch == 39 {
+            "&#39;"
+        } else {
+            ""
+        }
+        if !entity.is_empty() {
+            if i > run {
+                b.push_str_range(text, run, i - run)
+            }
+            b.push_str(entity)
+            run = i + 1
+        }
+        i += 1
+    }
+    if i > run {
+        b.push_str_range(text, run, i - run)
+    }
+    b.finish()
+}

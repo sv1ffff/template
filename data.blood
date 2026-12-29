@@ -1,0 +1,124 @@
+namespace template
+
+/// What a template is rendered against.
+///
+/// Numbers arrive as text: a template only ever prints them.
+pub enum Data {
+    Missing,
+    Bool { flag: bool },
+    Text { text: str },
+    List { items: Vec<Data> },
+    Map { entries: Map<str, Data> },
+}
+
+pub fn Data.missing() -> Data { Data.Missing }
+
+pub fn Data.of_text(text: str) -> Data { Data.Text { text: text.clone() } }
+
+pub fn Data.of_bool(flag: bool) -> Data { Data.Bool { flag } }
+
+pub fn Data.list_of(move items: Vec<Data>) -> Data { Data.List { items } }
+
+pub fn Data.map_of(move entries: Map<str, Data>) -> Data { Data.Map { entries } }
+
+/// Whether a section body renders: a missing value, `false`, empty text, an
+/// empty list and an empty map are all false.
+pub fn Data.is_truthy(d: Data) -> bool {
+    match d {
+        Data.Missing => false,
+        Data.Bool { flag } => flag,
+        Data.Text { text } => !text.trim().is_empty(),
+        Data.List { items } => !items.is_empty(),
+        Data.Map { entries } => !entries.is_empty(),
+    }
+}
+
+/// What a variable prints as. Lists and maps print as nothing.
+pub fn Data.as_text(d: Data) -> str {
+    match d {
+        Data.Missing => "",
+        Data.Bool { flag } => if flag { "true" } else { "false" },
+        Data.Text { text } => text.clone(),
+        Data.List { .. } => "",
+        Data.Map { .. } => "",
+    }
+}
+
+pub fn Data.len(d: Data) -> u64 {
+    match d {
+        Data.List { items } => items.len(),
+        Data.Map { entries } => entries.len(),
+        Data.Text { text } => char_count(text),
+        _ => 0,
+    }
+}
+
+/// One step down a dotted path. A missing step gives `Missing`.
+pub fn Data.get(d: Data, key: str) -> Data {
+    if d is .Map { entries } {
+        if entries.lookup(key) is .Some(found) {
+            return found.clone()
+        }
+    }
+    Data.Missing
+}
+
+/// Follow a dotted path such as `user.address.city`.
+pub fn Data.at_path(d: Data, path: str) -> Data {
+    if path == "." {
+        return d.clone()
+    }
+    let here = d.clone()
+    for step in path.split(".") {
+        here = Data.get(here, step)
+        if here is .Missing {
+            return Data.Missing
+        }
+    }
+    here
+}
+
+/// Count characters, so an Arabic name counts as the letters a person sees.
+pub fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    let len = s.len()
+    while i < len {
+        let b = s.byte(i)
+        if b < 128 || b >= 192 {
+            n += 1
+        }
+        i += 1
+    }
+    n
+}
+
+/// Read a value that arrived as JSON text.
+pub fn Data.from_json_text(text: str) -> Data {
+    let parsed = std.json.Value.parse(text) catch { std.json.Bad { .. } => return Data.Missing }
+    Data.from_json(parsed)
+}
+
+/// Read a value something else already parsed with std.json.
+pub fn Data.from_json(j: std.json.Value) -> Data {
+    match j {
+        .Null => Data.Missing,
+        .Bool { value } => Data.Bool { flag: value },
+        .Number { value } => Data.Text { text: value.text.clone() },
+        .Str { value } => Data.Text { text: value.clone() },
+        .List { items } => {
+            let out = Vec.new<Data>()
+            for i in 0..std.buf.len(items) {
+                out.push(Data.from_json(std.buf.get(items, i).clone()))
+            }
+            Data.list_of(move out)
+        },
+        .Object { keys, values } => {
+            let entries = Map.new<str, Data>()
+            for i in 0..std.buf.len(keys) {
+                entries.insert(std.buf.get(keys, i).clone(), Data.from_json(std.buf.get(values, i).clone()))
+            }
+            Data.map_of(move entries)
+        },
+    }
+}

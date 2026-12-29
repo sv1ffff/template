@@ -1,0 +1,162 @@
+namespace template
+
+/// One thing wrong with a template, with the place it happened.
+pub struct Fault {
+    pub line: u64,
+    pub column: u64,
+    pub rule: str,
+    pub message: str,
+}
+
+pub fn Fault.at(line: u64, column: u64, rule: str, message: str) -> Fault {
+    Fault { line, column, rule: rule.clone(), message: message.clone() }
+}
+
+/// One line a person can read: where it is, and what is wrong.
+pub fn Fault.describe(f: Fault) -> str {
+    "line ${std.text.show(f.line)}, column ${std.text.show(f.column)}: ${f.message}"
+}
+
+/// Everything wrong with a template.
+pub struct Faults {
+    pub list: Vec<Fault>,
+}
+
+pub fn Faults.describe(f: Faults) -> str {
+    let out = ""
+    for one in f.list {
+        out.push(Fault.describe(one))
+        out.push("\n")
+    }
+    out
+}
+
+pub fn Faults.is_empty(f: Faults) -> bool { f.list.is_empty() }
+
+pub fn Faults.len(f: Faults) -> u64 { f.list.len() }
+
+/// One piece of a parsed template.
+pub enum Node {
+    Literal { text: str },
+    Variable { path: str, raw: bool, line: u64, column: u64 },
+    Section { path: str, body: Vec<Node>, inverted: bool, line: u64, column: u64 },
+}
+
+/// A template, parsed once and rendered as often as you like.
+pub struct Template {
+    priv nodes: Vec<Node>,
+}
+
+pub fn Template.parse(text: str) -> Template fails { Faults } {
+    let faults = Vec.new<Fault>()
+    let scan = Scan.new(text)
+    let nodes = parse_nodes(mut scan, "", 1, 1, mut faults)
+    if !faults.is_empty() {
+        fail Faults { list: faults.clone() }
+    }
+    Template { nodes }
+}
+
+/// How many pieces the template has.
+pub fn Template.len(t: Template) -> u64 { t.nodes.len() }
+
+/// A template that renders as nothing, for the fallback of a failed parse.
+pub fn Template.empty() -> Template { Template { nodes: Vec.new<Node>() } }
+
+priv struct Scan {
+    text: str,
+    pos: u64,
+    line: u64,
+    column: u64,
+}
+
+fn Scan.new(text: str) -> Scan {
+    Scan { text: text.clone(), pos: 0, line: 1, column: 1 }
+}
+
+fn Scan.advance(mut s: Scan, n: u64) {
+    let k: u64 = 0
+    while k < n && s.pos < s.text.len() {
+        if s.text.byte(s.pos) == 10 {
+            s.line += 1
+            s.column = 1
+        } else {
+            s.column += 1
+        }
+        s.pos += 1
+        k += 1
+    }
+}
+
+fn slice(s: str, from: u64, to: u64) -> str {
+    let b = std.text.Builder.new()
+    b.push_str_range(s, from, to - from)
+    b.finish()
+}
+
+fn tag_rest(tag: str) -> str {
+    slice(tag, 1, tag.len()).trim()
+}
+
+fn parse_nodes(mut s: Scan, inside: str, open_line: u64, open_col: u64, mut faults: Vec<Fault>) -> Vec<Node> {
+    let nodes = Vec.new<Node>()
+    let len = s.text.len()
+    while s.pos < len {
+        let open = s.text.find_from("{{", s.pos) ?? len
+        if open > s.pos {
+            nodes.push(Node.Literal { text: slice(s.text, s.pos, open) })
+            s.advance(open - s.pos)
+        }
+        if s.pos >= len {
+            break
+        }
+        let tag_line = s.line
+        let tag_col = s.column
+        let triple = s.pos + 2 < len && s.text.byte(s.pos + 2) == 123
+        let body_start = if triple { s.pos + 3 } else { s.pos + 2 }
+        let terminator = if triple { "}}}" } else { "}}" }
+        let close = s.text.find_from(terminator, body_start) ?? len
+        if close >= len {
+            faults.push(Fault.at(tag_line, tag_col, "unclosed_tag", "this tag is never closed"))
+            s.advance(len - s.pos)
+            break
+        }
+        let tag = slice(s.text, body_start, close).trim()
+        s.advance(close + terminator.len() - s.pos)
+        if triple {
+            nodes.push(Node.Variable { path: tag, raw: true, line: tag_line, column: tag_col })
+            continue
+        }
+        if tag.is_empty() {
+            faults.push(Fault.at(tag_line, tag_col, "empty_tag", "this tag has no name"))
+            continue
+        }
+        let mark = tag.byte(0)
+        if mark == 35 {
+            let name = tag_rest(tag)
+            let body = parse_nodes(mut s, name, tag_line, tag_col, mut faults)
+            nodes.push(Node.Section { path: name, body, inverted: false, line: tag_line, column: tag_col })
+        } else if mark == 94 {
+            let name = tag_rest(tag)
+            let body = parse_nodes(mut s, name, tag_line, tag_col, mut faults)
+            nodes.push(Node.Section { path: name, body, inverted: true, line: tag_line, column: tag_col })
+        } else if mark == 47 {
+            let name = tag_rest(tag)
+            if name != inside {
+                faults.push(Fault.at(tag_line, tag_col, "mismatched_close", "this closing tag does not match the section it is in"))
+                continue
+            }
+            return nodes
+        } else if mark == 33 {
+            continue
+        } else if mark == 38 {
+            nodes.push(Node.Variable { path: tag_rest(tag), raw: true, line: tag_line, column: tag_col })
+        } else {
+            nodes.push(Node.Variable { path: tag, raw: false, line: tag_line, column: tag_col })
+        }
+    }
+    if !inside.is_empty() {
+        faults.push(Fault.at(open_line, open_col, "unclosed_section", "the section ${inside} is never closed"))
+    }
+    nodes
+}
