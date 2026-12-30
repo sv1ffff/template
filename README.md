@@ -1,5 +1,7 @@
 # template
 
+[![BloodPkg](https://bloodpkg.org/badge/sv1ffff/template.svg)](https://bloodpkg.org/pkg/sv1ffff/template/)
+
 Fills text templates with data, and tells you where a template is broken.
 
 Parse a template once, render it as often as you like. Sections repeat over
